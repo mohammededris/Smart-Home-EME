@@ -19,16 +19,13 @@ Features:
     - Async inference worker (MJPEG stream is never blocked by YOLO)
     - Authenticated Flask MJPEG live stream
 
-Install PC dependencies:
-    pip install opencv-python ultralytics flask requests numpy
-
-Install Raspberry Pi camera:
-    sudo apt install python3-picamera2
+See README.md for platform-specific dependency setup. On Raspberry Pi OS,
+install system packages with apt and use a virtual environment for pip packages.
 
 Run:
-    python smart_home_ai.py --camera pc
+    python3 person_detector.py --camera pc
 
-    python smart_home_ai.py --camera picam
+    python3 person_detector.py --camera picam
 """
 
 import argparse
@@ -455,15 +452,18 @@ def main():
     camera = create_camera(args)
 
     # BLYNK_TOKENS accepts multiple comma-separated tokens.
-    # BLYNK_TOKEN is supported for a single device.
+    # BLYNK_TOKEN and BLYNK_AUTH_TOKEN are supported for a single device.
     tokens = []
 
     if args.enable_blynk:
+        token_value = (
+            os.getenv("BLYNK_TOKENS")
+            or os.getenv("BLYNK_TOKEN")
+            or os.getenv("BLYNK_AUTH_TOKEN", "")
+        )
         tokens = [
             token.strip()
-            for token in os.getenv("BLYNK_TOKENS", os.getenv("BLYNK_TOKEN", "")).split(
-                ","
-            )
+            for token in token_value.split(",")
             if token.strip()
         ]
 
