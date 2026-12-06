@@ -59,12 +59,14 @@ Files delivered with this document:
 | DHT11 | DATA | GPIO4 | 3.3V |
 | CO sensor (code assumes the sheet's gas pin) | AO through divider | GPIO34 | 5V |
 | Flame sensor | **AO** (code assumes analog) | GPIO39 (VN) | 3.3V |
+| Photoresistor | Analog output / divider midpoint | GPIO35 | 3.3V |
+| Darkness output | Signal | GPIO18 | — |
 | HC-SR04 | TRIG | GPIO26 | 5V |
 | | ECHO through divider | GPIO27 | |
 | HW-478 RGB | R / G / B | GPIO16 / 17 / 32 | GND (common cathode) |
 | Passive buzzer | signal | GPIO25 | 3.3V |
 
-Not used by the code: the **photoresistor** (GPIO35) and the **2-channel relay** (GPIO13/14) from your sheet, because they were not in your component list. Tell me if you want them.
+The photoresistor on GPIO35 drives GPIO18 HIGH when its ADC reading is at or above `LDR_DARK_THRESHOLD` (default 2000). Use the LDR value printed in the Serial Monitor to adjust the threshold for your lighting and wiring. The 2-channel relay (GPIO13/14) remains unused.
 
 **Voltage divider** (for HC-SR04 ECHO and the CO sensor AO): your 1k/2k gives 3.33 V, which your own sheet marks as slightly too high. Use **2 kΩ in series + 3.3 kΩ to GND** (about 3.1 V). Check your Gravity CO module's real output range first.
 

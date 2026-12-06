@@ -8,6 +8,7 @@
 
   Behaviour (items marked [DEFAULT] are the proposed defaults you accepted):
     - Reads DHT11 (display only), CO, flame, distance.
+    - LDR detects darkness and drives GPIO18 HIGH.
     - Flame or high CO  -> ALARM: continuous buzzer + RED LED. Stops by itself when the condition clears.
     - Buzzer can be silenced from the phone (topic home/cmd/silence, payload SILENCE);
       it re-arms automatically once the condition has cleared.
@@ -46,9 +47,13 @@ const bool FLAME_TRIGGER_BELOW = true;
 const int  FLAME_THRESHOLD     = 1500;
 const int  FLAME_HYST          = 150;
 
+// Adjust this value using the LDR reading in the Serial Monitor.
+const int LDR_DARK_THRESHOLD = 2000;
+
 // Ultrasonic "person approaching"
 const float APPROACH_CM           = 100.0;   // [DEFAULT]
 const float APPROACH_CLEAR_MARGIN = 20.0;    // must be this much farther than APPROACH_CM to clear
+const float DISTANCE_MEDIUM_MAX_CM = 200.0;
 
 // Outputs
 const bool RGB_COMMON_ANODE = false;         // HW-478 module wired with GND = common cathode (per your sheet)
@@ -61,12 +66,14 @@ const uint32_t PUBLISH_INTERVAL_MS = 5000;
 #define PIN_DHT     4
 #define PIN_CO      34    // input-only ADC1, through the 2k/3.3k divider
 #define PIN_FLAME   39    // input-only ADC1, flame sensor AO
+#define PIN_LDR     35    // input-only ADC1, photoresistor
 #define PIN_TRIG    26
 #define PIN_ECHO    27    // through the 2k/3.3k divider
 #define PIN_LED_R   16
 #define PIN_LED_G   17
 #define PIN_LED_B   32
 #define PIN_BUZZER  25
+#define PIN_DARKNESS_OUT 18
 
 // ============================== OBJECTS ==============================
 DHT dht(PIN_DHT, DHT11);
@@ -91,7 +98,7 @@ volatile bool     g_fullPublish = true;
 
 // ============================== STATE ==============================
 float    temperatureC = NAN, humidityPct = NAN;
-int      coRaw = 0, flameRaw = 0;
+int      coRaw = 0, flameRaw = 0, ldrRaw = 0;
 float    distanceCm = -1;
 
 bool     flameActive = false, coWarn = false, coAlarm = false;
@@ -225,6 +232,22 @@ void updateApproach() {
   if (approachNear && farCount >= 5)  approachNear = false;     // about 1 s of clear readings
 }
 
+int distanceLevel() {
+  if (distanceCm <= 0) return 0;
+  if (distanceCm < APPROACH_CM) return 3;
+  if (distanceCm <= DISTANCE_MEDIUM_MAX_CM) return 2;
+  return 1;
+}
+
+const char* distanceLevelName() {
+  switch (distanceLevel()) {
+    case 1: return "FAR";
+    case 2: return "MEDIUM";
+    case 3: return "VERY CLOSE";
+    default: return "NO READING";
+  }
+}
+
 void evaluateAlarms() {
   // Flame (with hysteresis)
   if (FLAME_TRIGGER_BELOW) {
@@ -313,11 +336,12 @@ void publishBlynk() {
   Blynk.virtualWrite(V1, humidityPct);
   Blynk.virtualWrite(V2, coRaw);
   Blynk.virtualWrite(V3, flameRaw);
-  Blynk.virtualWrite(V4, distanceCm);
+  Blynk.virtualWrite(V4, distanceLevel());
   Blynk.virtualWrite(V5, stateName(state));
   Blynk.virtualWrite(V6, alarmText);
   Blynk.virtualWrite(V7, approachNear ? 1 : 0);
   Blynk.virtualWrite(V8, silenced ? 1 : 0);
+  Blynk.virtualWrite(V11, distanceLevelName());
 }
 
 BLYNK_WRITE(V9) {
@@ -378,6 +402,7 @@ void setup() {
 
   analogSetPinAttenuation(PIN_CO, ADC_11db);
   analogSetPinAttenuation(PIN_FLAME, ADC_11db);
+  analogSetPinAttenuation(PIN_LDR, ADC_11db);
 
   ledcAttach(PIN_LED_R, 5000, 8);
   ledcAttach(PIN_LED_G, 5000, 8);
@@ -386,6 +411,8 @@ void setup() {
   ledcWriteTone(PIN_BUZZER, 0);
   setRgb(0, 255, 0);
 
+  pinMode(PIN_DARKNESS_OUT, OUTPUT);
+  digitalWrite(PIN_DARKNESS_OUT, LOW);
 }
 
 void loop() {
@@ -411,6 +438,8 @@ void loop() {
     tAnalog = now;
     coRaw = readAdcAvg(PIN_CO);
     flameRaw = readAdcAvg(PIN_FLAME);
+    ldrRaw = readAdcAvg(PIN_LDR);
+    digitalWrite(PIN_DARKNESS_OUT, ldrRaw >= LDR_DARK_THRESHOLD ? HIGH : LOW);
     evaluateAlarms();
   }
 
@@ -432,6 +461,7 @@ void loop() {
 
   if (now - tDebug >= 1000) {               // use these numbers to calibrate the thresholds
     tDebug = now;
+    Serial.printf("LDR=%d\n", ldrRaw);
     Serial.printf("T=%.1fC H=%.1f%% CO=%d flame=%d dist=%.0fcm state=%s alarm=%s%s\n",
                   temperatureC, humidityPct, coRaw, flameRaw, distanceCm,
                   stateName(state), alarmText, silenced ? " (silenced)" : "");
