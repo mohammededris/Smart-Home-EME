@@ -1,116 +1,281 @@
-# Raspberry Pi 4 + Pi Camera: person detection (YOLO)
+# Smart Home EME
 
-Files: `person_detector.py` (the program), `person-detector.service` (optional auto-start on boot).
+An ESP32-based smart home system with door access control, environmental monitoring, safety alarms, and AI-assisted person detection.
 
-> Not tested on real hardware. If something fails, send me the error text.
+## Features
 
-## How the ESP32s find out about a person
+- **Door control:** RFID and keypad authentication, remote unlock commands, and automatic relocking
+- **Environmental monitoring:** temperature, humidity, CO level, flame detection, and distance measurement
+- **Local safety:** flame and CO alarms continue to operate without Wi-Fi
+- **Two-board communication:** ESP-NOW exchanges sensor data and events between the ESP32 boards
+- **Blynk dashboard:** remote monitoring and controls over Wi-Fi
+- **AI person detection:** YOLO11 with motion gating, tracking, and debounce
+- **Live camera stream:** password-protected MJPEG stream with Raspberry Pi Camera or PC webcam support
 
+## System Overview
+
+```text
+                         +----------------------+
+ PC camera or           |  person_detector.py  |
+ Raspberry Pi Camera -->|  YOLO11 + tracking   |
+                         +----------+-----------+
+                                    | Blynk V20
+                                    v
++----------------+  ESP-NOW   +----------------------+
+| Door Board     |<---------->| Environment Board    |
+| LCD, keypad,   |            | DHT11, CO, flame,    |
+| RFID, PIR,     |            | ultrasonic, LED,     |
+| servo          |            | buzzer, LDR          |
++----------------+            +----------------------+
+        |                              |
+        +---------- Wi-Fi / Blynk -----+
 ```
-Pi camera -> YOLO (person only) -> debounce -> Blynk cloud HTTPS API (Env device V20 = 1/0)
-```
 
-- The Pi updates `V20` on the Env Blynk device so the dashboard shows whether a person is detected. If you also need to update another Blynk device, provide both device tokens in `BLYNK_TOKENS`, separated by commas.
-- It sends only on **changes**, plus a keep-alive `1` every 30 s while someone is present. The ESP32s treat "person" as cleared if no refresh arrives for 90 s, so a crashed Pi can't leave them stuck.
-- Blynk's limit for update requests is 500,000 per device per day, far above what this uses. I don't know whether these calls also count toward your plan's monthly message allowance, so check your Blynk plan.
-- This depends on the internet. The existing local safety logic (door lock, flame/CO alarm) does not.
+## Repository Layout
 
-## 1. Blynk setup
+| Path                          | Description                                                                  |
+| ----------------------------- | ---------------------------------------------------------------------------- |
+| `door_board/door_board.ino`   | Door, RFID, keypad, PIR, servo, LCD, ESP-NOW, and Blynk firmware             |
+| `env_board/env_board.ino`     | Sensors, alarms, RGB LED, buzzer, ESP-NOW, and Blynk firmware                |
+| `person_detector.py`          | PC/Pi camera capture, YOLO person detection, MJPEG stream, and Blynk updates |
+| `yolo11n.pt`                  | YOLO11 Nano model weights                                                    |
+| `CODEBASE_LINE_BY_LINE.md`    | Detailed code walkthrough                                                    |
+| `esp32_smart_home_project.md` | Project and wiring reference                                                 |
+| `SMART_HOME_PRESENTATION.md`  | Presentation notes                                                           |
 
-1. On the **Env** device, add **V20** as an Integer datastream, min 0, max 1, named "Person".
-2. Set the **Distance** datastream **V4** to Integer, min 0, max 3: `0` no reading, `1` far (>200 cm), `2` medium (100-200 cm), `3` very close (<100 cm).
-3. Add a String datastream **V11** named "Distance level" to show the text label (`FAR`, `MEDIUM`, `VERY CLOSE`, or `NO READING`) beside the gauge. Configure the V4 gauge range as 0-3 and choose colors for levels.
-4. The Pi sends person detection to **V20** using the Env device's auth token. The ESP32 firmware uses its device token separately. Regenerate any token shared in chat before using it.
+## Hardware
 
-## 2. Raspberry Pi setup
+### Door board
 
-Use **Raspberry Pi OS 64-bit** (Bookworm or newer) on the Pi 4, with the camera ribbon connected.
+- ESP32
+- 16x2 I2C RGB LCD
+- 4x4 keypad
+- MFRC522 RFID reader
+- PIR motion sensor
+- SG90 servo motor
+
+### Environment board
+
+- ESP32
+- DHT11 temperature/humidity sensor
+- Gravity analog CO sensor
+- Analog flame sensor
+- HC-SR04 ultrasonic sensor
+- HW-478 RGB LED
+- Passive buzzer
+- LDR/photoresistor
+
+### AI camera
+
+- Raspberry Pi 4 recommended, or a Windows/Linux PC with a webcam
+- Raspberry Pi Camera module for the Pi setup
+
+## ESP32 Setup
+
+1. Install Arduino ESP32 core 3.x.
+2. Install these libraries:
+   - Blynk
+   - DFRobot_RGBLCD1602
+   - Keypad
+   - MFRC522
+   - ESP32Servo
+   - DHT sensor library
+   - Adafruit Unified Sensor
+3. Open `door_board/door_board.ino` and update the Wi-Fi credentials, valid PIN, RFID UIDs, and Blynk configuration.
+4. Open `env_board/env_board.ino` and update the Wi-Fi credentials, sensor thresholds, and Blynk configuration.
+5. Upload each sketch to the appropriate ESP32 board.
+6. Use the Serial Monitor to calibrate the CO, flame, LDR, and ultrasonic readings.
+
+> [!IMPORTANT]
+> Do not commit real Wi-Fi passwords, Blynk auth tokens, or RFID credentials. Replace any credentials already committed with fresh values before publishing or deploying the project.
+
+## Blynk Datastreams
+
+The environment board publishes the following values:
+
+| Virtual pin | Value               |
+| ----------- | ------------------- |
+| V0          | Temperature         |
+| V1          | Humidity            |
+| V2          | CO reading          |
+| V3          | Flame reading       |
+| V4          | Distance level: 0-3 |
+| V5          | System state        |
+| V6          | Active alarm        |
+| V7          | Approach status     |
+| V8          | Silenced status     |
+| V11         | Distance text       |
+
+Create the Blynk datastreams before testing the dashboard. The AI camera also updates **V20** with `1` when a person is present and `0` otherwise.
+
+## AI Camera Setup
+
+The Python program supports a PC webcam and a Raspberry Pi camera.
+
+### Install on Windows/Linux
+
+Create and activate a virtual environment, then install the dependencies:
 
 ```bash
-sudo apt update && sudo apt full-upgrade -y
-sudo apt install -y python3-venv python3-picamera2 python3-flask python3-requests
+python -m venv .venv
+```
 
-# check the camera is detected (this also tells you which camera module version you have)
+Windows:
+
+```powershell
+.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install ultralytics opencv-python flask requests
+```
+
+Linux/macOS:
+
+```bash
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install ultralytics opencv-python flask requests
+```
+
+Run with a PC webcam:
+
+```bash
+python person_detector.py --camera pc
+```
+
+Optional webcam preview:
+
+```bash
+python person_detector.py --camera pc --preview
+```
+
+### Install on Raspberry Pi 4
+
+Use Raspberry Pi OS 64-bit with the camera ribbon cable connected.
+
+```bash
+sudo apt update
+sudo apt full-upgrade -y
+sudo apt install -y python3-venv python3-picamera2 python3-flask python3-requests
 rpicam-hello --list-cameras
 ```
 
-Do not install packages into Raspberry Pi OS's system Python with `pip`; Bookworm
-blocks system-wide pip installs (PEP 668). Create a virtual environment that can
-also see the apt-installed camera and Flask packages, then install YOLO inside it:
+Create a virtual environment that can use the apt-installed Raspberry Pi packages:
 
 ```bash
 python3 -m venv --system-site-packages ~/person-env
 source ~/person-env/bin/activate
 python3 -m pip install ultralytics
-python3 -m pip install "numpy<2"  # Picamera2 from apt is built for NumPy 1.x
+python3 -m pip install "numpy<2"
 ```
 
-Keep `yolo11n.pt` beside `person_detector.py` (or pass its path with `--model`).
-With the virtual environment activated, enter the newly generated Env device token
-without putting it in shell history, then run with Blynk enabled:
+Keep `yolo11n.pt` next to `person_detector.py`, or pass another model with `--model`.
 
 ```bash
-read -s -p "Blynk device token: " BLYNK_AUTH_TOKEN; echo
-export BLYNK_AUTH_TOKEN
 python3 person_detector.py --camera picam --enable-blynk
 ```
 
-On the first run, Ultralytics may download model dependencies or model files.
-You should see `[detect] PERSON present` lines when someone walks in front of the camera.
+## Blynk Person Detection
 
-**Live stream:** on your phone (same Wi-Fi) open `http://<pi-ip>:8000/` and enter the username and password. Find the Pi's address with `hostname -I`. To watch from outside the house, use a VPN such as Tailscale. Do **not** forward port 8000 to the internet.
+Set a device token through an environment variable when Blynk notifications are enabled.
 
-**Auto-start on boot (optional):** edit `person-detector.service` (replace `YOUR_USER`), then:
+Windows PowerShell:
+
+```powershell
+$env:BLYNK_AUTH_TOKEN="your-device-token"
+python person_detector.py --camera pc --enable-blynk
+```
+
+Linux/Pi:
 
 ```bash
-sudo cp person-detector.service /etc/systemd/system/
-sudo systemctl enable --now person-detector
-journalctl -u person-detector -f      # live log
+export BLYNK_AUTH_TOKEN="your-device-token"
+python3 person_detector.py --camera picam --enable-blynk
 ```
 
-## 3. Tuning
+To update multiple Blynk devices, separate their tokens with commas:
 
-| Setting | Meaning | Try this if... |
-|---|---|---|
-| `IMGSZ` | YOLO input size | Too slow: 256. People too far away to detect: 416 |
-| `CONF` | Confidence needed | False detections: raise to 0.6. Missed people: lower to 0.4 |
-| `HITS_NEEDED` / `HIT_WINDOW` | Frames needed to confirm | Flickering: raise `HITS_NEEDED` |
-| `CLEAR_AFTER_S` | Seconds before "person gone" | Alerts repeat while someone stands still: raise it |
-
-The frame rate is shown on the stream. A few frames per second is normal on a Pi 4 and enough for this job.
-
-## 4. ESP32 side (drop-in pattern for your ESP-NOW + Blynk sketches)
-
-I haven't seen your current ESP-NOW/Blynk sketches (the files I have are the older MQTT versions), so these are patterns to merge. **Upload your current `.ino` files and I'll merge them properly.**
-
-### Both boards
-
-```cpp
-#define VPIN_PERSON V20
-const uint32_t PERSON_TIMEOUT_MS = 90000;   // Pi refreshes every 30 s while a person is present
-bool     personPresent = false;
-uint32_t personLastMs  = 0;
-
-BLYNK_WRITE(VPIN_PERSON) {
-  bool nowPresent = (param.asInt() == 1);
-  personLastMs = millis();
-  if (nowPresent && !personPresent) onPersonDetected();   // rising edge only
-  personPresent = nowPresent;
-}
-
-// call this from loop():
-void checkPersonTimeout() {
-  if (personPresent && millis() - personLastMs > PERSON_TIMEOUT_MS) personPresent = false;
-}
+```bash
+export BLYNK_TOKENS="token-one,token-two"
 ```
 
-### Door board: `onPersonDetected()`
+The detector sends V20 only on presence changes and sends a keep-alive while a person remains detected. Use the dashboard device that owns V20 as the target.
 
-Wake the LCD backlight and show "Person detected" for about 3 s, using the same helpers you already use for the PIR message (they work with your DFRobot RGB LCD).
+## Camera Stream
 
-### Env board: `onPersonDetected()` and outputs
+The default stream is available at:
 
-Proposed behaviour (tell me if you want something different):
+```text
+http://localhost:8000/
+```
 
-- **Buzzer:** the same two short beeps as a PIR event, once when the person first appears. An active flame/CO alarm always takes priority.
-- **RGB LED:** blue while `personPresent` is true (same colour as "person approaching"). Priority stays red > yellow > blue > green.
+The default credentials are configured in `person_detector.py`:
+
+- Username: `camera`
+- Password: `change-me`
+
+Change the stream credentials before deployment. On another device, replace `localhost` with the camera computer's IP address.
+
+> [!WARNING]
+> The stream is only HTTP and is not intended for direct internet exposure. Use a VPN such as Tailscale if remote access is required. Do not forward port 8000 through a router.
+
+## Detection Tuning
+
+Core values are near the top of `person_detector.py`:
+
+| Setting               | Default | Purpose                              |
+| --------------------- | ------: | ------------------------------------ |
+| `IMGSZ`               |     320 | YOLO input size                      |
+| `CONFIDENCE`          |     0.5 | Minimum person confidence            |
+| `HIT_WINDOW`          |       5 | Frames in the debounce window        |
+| `HITS_NEEDED`         |       3 | Frames needed to confirm presence    |
+| `CLEAR_AFTER_SECONDS` |     5.0 | Delay before reporting disappearance |
+| `KEEPALIVE_SECONDS`   |    30.0 | Blynk refresh interval               |
+
+## Command-Line Options
+
+```text
+--camera {pc,picam}       Camera source
+--camera-index INDEX      OpenCV webcam index
+--model PATH              YOLO model path
+--no-motion-gate          Run inference on every frame
+--enable-blynk            Enable Blynk V20 updates
+--preview                 Show a local OpenCV window
+```
+
+Examples:
+
+```bash
+python person_detector.py --camera pc --camera-index 1 --preview
+python person_detector.py --camera picam --no-motion-gate --enable-blynk
+```
+
+## Troubleshooting
+
+| Problem                      | Recommended check                                                                           |
+| ---------------------------- | ------------------------------------------------------------------------------------------- |
+| Camera not detected          | Confirm webcam access or run `rpicam-hello --list-cameras` on Pi                            |
+| `ultralytics` or NumPy error | Recreate the virtual environment and install supported versions                             |
+| YOLO is slow                 | Lower `IMGSZ`, for example to 256                                                           |
+| Missing detections           | Lower `CONFIDENCE`, such as to 0.4                                                          |
+| False detections             | Raise `CONFIDENCE`, such as to 0.6                                                          |
+| ESP32 cannot connect         | Verify Wi-Fi credentials and Blynk token                                                    |
+| ESP-NOW packets missing      | Keep the boards on compatible Wi-Fi channels and verify they use matching packet structures |
+| Sensor values look incorrect | Check wiring, ADC thresholds, and Serial Monitor calibration output                         |
+
+## Safety Notes
+
+The local door and alarm logic is designed to operate independently of the internet. Wi-Fi and Blynk remain optional for remote control and dashboard features, but the CO/flame thresholds and connected hardware must be calibrated and tested carefully before relying on the system for real safety monitoring.
+
+## Additional Documentation
+
+- [Code walkthrough](CODEBASE_LINE_BY_LINE.md)
+- [Project and wiring guide](esp32_smart_home_project.md)
+- [Presentation notes](SMART_HOME_PRESENTATION.md)
+
+## Contributors
+
+- Mohammed Hazem
+- Omar Mohammed Hussein
+- Habiba Mohamed Adly
+- Yahia Ahmed Shaheen
+- Mohamed Ahmed Hamed
